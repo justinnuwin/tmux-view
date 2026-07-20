@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# tmux-view TPM entrypoint: bind a key to open a view in a new window.
+# tmux-view TPM entrypoint: bind a key to summon tmux-view over any window.
 #
-# The view is run via `tview --serve`, which renders the selector TUI directly
-# in the new window's pane. Override the key with: set -g @tmux_view_key 'X'.
+# The key opens a menu to move a pane into the current window or share a window.
+# Override the key with: set -g @tmux_view_key 'X'.
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -14,4 +14,4 @@ fi
 KEY="$(tmux show-option -gqv @tmux_view_key)"
 KEY="${KEY:-V}"
 
-tmux bind-key "$KEY" new-window "$BIN --serve"
+"$BIN" install "$KEY"

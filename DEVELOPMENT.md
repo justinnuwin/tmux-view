@@ -10,8 +10,10 @@ build and test.
 tmux/tmux.go        Thin wrapper over the tmux CLI. One Client == one server.
 view/view.go        The composer: move+placeholder and share primitives.
 view/view_test.go   Integration tests against scratch tmux servers.
-cmd/tview/          The TUI: a Bubble Tea tree selector over the library.
-tmux-view.tmux      TPM plugin entrypoint (binds a key to `tview --serve`).
+cmd/tview/main.go   Subcommand dispatch (install, __summon/__pick/__compose, __dashboard).
+cmd/tview/compose.go   Key binding, menu, choose-tree, and the compose steps.
+cmd/tview/dashboard.go The manage-this-view window (discovery + restore + end-session).
+tmux-view.tmux      TPM plugin entrypoint (runs `tview install` to bind a key).
 ```
 
 The dependency direction is one way: `cmd/tview` -> `view` -> `tmux`. Nothing
@@ -119,22 +121,97 @@ own id at runtime. The script is swappable per-Composer via the
 - **Pane ids are validated before use.** `validPaneID` rejects anything that
   isn't `%<digits>` before it reaches a command or the placeholder script.
 
-## The TUI (cmd/tview)
+## The front-end (cmd/tview) -- native menu, no resident process
 
-`tview` bootstraps itself: run outside tmux it creates a session and attaches;
-inside tmux it opens a new window; the actual Bubble Tea program runs behind the
-hidden `--serve` flag inside a tmux pane (which is how it gets a `TMUX_PANE` to
-use as the split target). The model is a flattened session->window->pane tree
-with collapse state.
+tmux-view is summoned by a key on any window and composes into *that* window.
+There is deliberately **no dedicated window, no anchor pane, and no long-lived
+process**: the whole flow is a chain of native tmux commands plus a few
+short-lived `tview` invocations. That shape came directly from what a resident
+coordinator kept getting wrong -- a popup is a client overlay (not a window
+pane), so it can't host `choose-tree`, and keeping a coordinator alive to host it
+meant an anchor pane and a modal that blocked the composed panes behind it.
 
-Bubble Tea rule that matters here: **Cmds run on their own goroutine and must
-not mutate the model.** `rescan` returns a `scanMsg`; the model is only mutated
-in `Update`. If you add async work, follow that split or you'll race the
-renderer.
+The chain, all keyed off one captured target pane:
 
-The model prunes moved items that returned home on their own (`pruneReturned`,
-called on every rescan) so a pane reclaimed via its placeholder stops showing as
-"(in view)."
+1. **`install`** binds the key to `run-shell -b '<self> __summon #{pane_id}'`.
+   The binding runs in the client's context, so `#{pane_id}` is the pane that was
+   active when the key was pressed.
+2. **`__summon`** records that pane in the global option `@tview_target`
+   (`targetOption`) and opens `display-menu -c <client>` -- a native tmux menu, so
+   no Bubble Tea, no TTY concerns. The menu items launch `__pick`.
+3. **`__pick move|share`** reads `@tview_target` and runs `choose-tree -Z` over
+   it with a template of `run-shell -b '<self> __compose <kind> %% <target>'`.
+   tmux replaces `%%` with the chosen target on selection.
+4. **`__compose`** does the actual work via the library: the **kind decides
+   interpretation**, not the chosen line's type -- any tmux target resolves to
+   both `#{pane_id}` and `#{window_id}` (see `resolve`), so `move` resolves the
+   selection to a pane and `MovePane`s it into the target's window, `share`
+   resolves it to a window and `ShareWindow`s it into the target's session.
+
+Why threading the target through `@tview_target` instead of process state: steps
+2-4 are separate processes (the menu item, `choose-tree`'s template, the compose)
+launched by tmux at different times, so there is no shared memory to hold "the
+pane we are composing into." A global tmux option is the natural carrier.
+
+Per-item reclaim is placeholder-driven (Enter in the placeholder), so the compose
+path itself needs no stored state. `MovePane` still takes a `Target` pane and
+`Split`, so a future placement selector + preview can be added without touching
+the library.
+
+## The dashboard (dashboard.go)
+
+The menu's third entry opens `__dashboard` -- a Bubble Tea list of everything
+composed into the current session, with keys to send items home and an `X` hotkey
+to end the whole session. (This is why `bubbletea` / `lipgloss` are dependencies
+again; unlike a popup, the dashboard runs in a normal pane with a real tty, so
+Bubble Tea runs without trouble.)
+
+The dashboard always takes over the pane tmux-view was launched from, however it
+was summoned. `display-menu` blocks the caller until an item is chosen and runs
+the item's command before returning, so the menu just records the choice in the
+`@tview_action` option and the caller reads it back:
+
+- Bare `tview` runs in a real pane, so it runs `runDashboard` **in process** --
+  the dashboard takes over that pane and, being a child of the shell that
+  launched `tview`, returns to the shell when closed.
+- The key binding's `__summon` runs backgrounded with no pane of its own, so it
+  `send-keys` the `<self> __dashboard` command into the pane the key was pressed
+  on -- as if typed there. That runs it as a child of that pane's shell, giving
+  the same take-over-then-return-to-shell behavior.
+
+Both assume the launch pane is at a shell prompt (the same assumption as typing
+`tview` yourself); send-keys into a full-screen program would misfire.
+
+The hard part is that there is no resident process holding "what's composed", so
+the dashboard **rediscovers it from tmux** via tags written at compose time
+(`compose.go`):
+
+- a moved pane gets a pane option `@tview_placeholder` = its placeholder id;
+- a shared window gets a window option `@tview_shared_dest` = the session it was
+  shared into.
+
+`scanItems` lists the session's panes/windows and keeps the tagged ones,
+rebuilding a `view.MovedItem` from each tag -- enough for `view.Restore`. Unset
+options expand to empty in `-F`, so filtering is just "tag non-empty". A pane
+reclaimed at its origin has left the session, so it simply stops being found;
+`restoreItem` also clears the tag after a restore so a pane moved *within* its
+own session (which stays in the session) stops showing too.
+
+`endSession` is the teardown: it `Restore`s every item first -- returning
+borrowed panes to their origin session and unlinking shares, so nothing owned
+elsewhere dies -- and only then `kill-session`s the current one. Closing the
+window with `q` is just `tea.Quit`; the session and its composition stay.
+
+Testing: `dashboard_test.go` drives the whole discover -> restore -> teardown
+path against scratch servers (no client needed -- only the interactive summon
+menu and choose-tree do). The `endSession` test borrows a pane from a *second*
+session to prove it is sent home rather than killed with the session.
+
+Testing caveat: `display-menu` and `choose-tree` need an attached client, so the
+summon/pick steps can't run on a headless scratch server. `compose_test.go`
+covers the part that can -- `resolve` and `composeInto` (move into a window with
+a placeholder left behind, the self-move no-op, and share linking a window) --
+against real scratch servers. The menu/tree interaction needs a live client.
 
 ## Build
 

@@ -1,80 +1,68 @@
-// Command tview opens a TUI tree of every tmux session, window, and pane and
-// lets you compose selected panes/windows into a view.
+// Command tview composes existing tmux panes and windows into whatever window
+// you are on, from a popup menu summoned by a key.
 //
-// Run outside tmux, it creates a new session and attaches. Run inside tmux, it
-// opens the view as a new window in the current session. The TUI itself runs via
-// the hidden --serve flag inside a tmux pane.
+// Bind the key once (or via the TPM plugin):
+//
+//	tview install [key]     bind prefix+<key> (default V) to summon tmux-view
+//
+// Then press it on any window: a menu offers to move a pane in beside your work
+// (leaving a placeholder at its origin) or share a whole window into the session.
+//
+// Internal subcommands wire the menu -> choose-tree -> compose steps together and
+// are not meant to be run by hand: __summon, __pick, __compose, __dashboard.
 package main
 
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
-
-	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/justinnguyen/tmux-view/tmux"
-	"github.com/justinnguyen/tmux-view/view"
 )
 
 func main() {
-	serve := false
-	for _, a := range os.Args[1:] {
-		if a == "--serve" {
-			serve = true
-		}
+	args := os.Args[1:]
+	sub := ""
+	if len(args) > 0 {
+		sub = args[0]
 	}
-	if serve {
-		if err := runTUI(); err != nil {
-			fmt.Fprintln(os.Stderr, "tview:", err)
-			os.Exit(1)
-		}
-		return
+
+	var err error
+	switch sub {
+	case "install":
+		err = runInstall(args[1:])
+	case "__summon":
+		err = runSummon(args[1:])
+	case "__pick":
+		err = runPick(args[1:])
+	case "__compose":
+		err = runCompose(args[1:])
+	case "__dashboard":
+		err = runDashboard()
+	default:
+		err = runDefault()
 	}
-	if err := bootstrap(); err != nil {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "tview:", err)
 		os.Exit(1)
 	}
 }
 
-// bootstrap launches the TUI inside a tmux pane. Outside tmux it creates and
-// attaches a new session; inside tmux it opens a new window in the current one.
-func bootstrap() error {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		return fmt.Errorf("tmux not found on PATH")
+// runDefault handles a bare `tview`: inside tmux it summons the menu over the
+// current window; outside tmux there is no window to compose into, so it points
+// the user at `tview install`. Because bare `tview` runs in a real pane, a chosen
+// dashboard takes over that pane (returning to the shell when closed) rather than
+// opening a new window.
+func runDefault() error {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return fmt.Errorf("run this inside tmux, or use `tview install` to bind a key")
 	}
-	self, err := os.Executable()
+	action, err := summonMenu(tmux.New(), pane)
 	if err != nil {
-		self = os.Args[0]
+		return err
 	}
-
-	if os.Getenv("TMUX") == "" {
-		name := fmt.Sprintf("tview-%d", os.Getpid())
-		cmd := exec.Command("tmux", "new-session", "-s", name, self, "--serve")
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return cmd.Run()
+	if action == "dashboard" {
+		return runDashboard()
 	}
-
-	// Inside tmux: extend the current session with a new view window.
-	cmd := exec.Command("tmux", "new-window", "-n", "tview", self, "--serve")
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	return cmd.Run()
-}
-
-// runTUI runs the Bubble Tea selector inside the current tmux pane.
-func runTUI() error {
-	selfPane := os.Getenv("TMUX_PANE")
-	if selfPane == "" {
-		return fmt.Errorf("--serve must run inside a tmux pane (TMUX_PANE unset)")
-	}
-	client := tmux.New()
-	viewSession, err := client.Run("display-message", "-p", "-F", "#{session_name}")
-	if err != nil {
-		return fmt.Errorf("determine view session: %w", err)
-	}
-	comp := view.NewComposer(client)
-	m := newModel(comp, selfPane, strings.TrimSpace(viewSession))
-	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
-	return err
+	return nil
 }

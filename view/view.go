@@ -98,28 +98,43 @@ func defaultPlaceholderCmd(movedPaneID string) string {
 	return strings.ReplaceAll(placeholderScript, "__MOVED__", movedPaneID)
 }
 
-// Escape codes are built with printf (not "$E[..." ) because zsh, a common
-// default-shell, parses $VAR[ as an array subscript. read uses REPLY rather than
-// _ for the same zsh-compatibility reason.
+// The box is drawn with rounded borders and a drop shadow. The glyphs are
+// emitted as octal UTF-8 via printf (rounded corners U+256D..U+2570, light lines
+// U+2500/U+2502, medium shade U+2592) so this source file stays pure ASCII while
+// the placeholder still renders unicode. Colors are likewise built with printf,
+// and referenced as "${ESC}[..." rather than "$ESC[...", because zsh (a common
+// default-shell) parses $VAR[ as an array subscript. read uses REPLY, not _, for
+// the same zsh-compatibility reason.
 const placeholderScript = `
 MOVED='__MOVED__'
-C=$(printf '\033[1;36m')
-R=$(printf '\033[0m')
-D=$(printf '%54s' '' | tr ' ' '-')
-line() { printf '   %s|%s %-52s %s|%s\n' "$C" "$R" "$1" "$C" "$R"; }
-border() { printf '   %s+%s+%s\n' "$C" "$D" "$R"; }
+ESC=$(printf '\033')
+C="${ESC}[1;36m"
+S="${ESC}[38;5;238m"
+R="${ESC}[0m"
+TL=$(printf '\342\225\255'); TR=$(printf '\342\225\256')
+BL=$(printf '\342\225\260'); BR=$(printf '\342\225\257')
+HZ=$(printf '\342\224\200'); VT=$(printf '\342\224\202')
+SH=$(printf '\342\226\222')
+rep() { _n=$1; _c=$2; _i=0; while [ "$_i" -lt "$_n" ]; do printf '%s' "$_c"; _i=$((_i+1)); done; }
+H=$(rep 54 "$HZ")
+BAR=$(rep 56 "$SH")
+top() { printf '   %s%s%s%s%s\n' "$C" "$TL" "$H" "$TR" "$R"; }
+row() { printf '   %s%s%s %-52s %s%s%s%s%s%s\n' "$C" "$VT" "$R" "$1" "$C" "$VT" "$R" "$S" "$SH" "$R"; }
+bot() { printf '   %s%s%s%s%s%s%s%s\n' "$C" "$BL" "$H" "$BR" "$R" "$S" "$SH" "$R"; }
+shadow() { printf '    %s%s%s\n' "$S" "$BAR" "$R"; }
 draw() {
   printf '\033[2J\033[H\n\n'
-  border
-  line ""
-  line "  tmux-view -- pane parked"
-  line ""
-  line "  The real pane $MOVED is open in a view."
-  line "  This placeholder is holding its spot."
-  line ""
-  line "  Press [Enter] to bring it back here."
-  line ""
-  border
+  top
+  row ""
+  row "  tmux-view -- pane parked"
+  row ""
+  row "  The real pane $MOVED is open in a view."
+  row "  This placeholder is holding its spot."
+  row ""
+  row "  Press [Enter] to bring it back here."
+  row ""
+  bot
+  shadow
   printf '\n'
 }
 draw

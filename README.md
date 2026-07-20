@@ -1,25 +1,24 @@
 # tmux-view
 
-Compose views of existing tmux sessions. `tview` opens a TUI tree of every
-session -> window -> pane and lets you pull selected panes/windows into the
-current view.
+Pull existing tmux panes and windows into whatever window you are on. Press a
+key, pick a pane from tmux's own tree browser, and it joins your current window
+beside your work -- leaving a placeholder at its origin so the move is reversible.
 
 It is also a small Go library (`tmux`, `view`) for composing views of tmux
-sessions from your own Go programs.
+sessions from your own Go programs, and it has no external dependencies.
 
 ## How it works
 
 A tmux pane lives in exactly one window, so tmux-view offers two ways to bring
-one into your view:
+one into your window:
 
-- **move + placeholder (default)** - `join-pane` the pane into your view window
+- **move + placeholder (default)** - `join-pane` the pane into your current window
   and leave a placeholder pane in its origin so the source layout survives and
   the move is reversible. The placeholder shows a boxed status screen, and
   pressing `Enter` **in the placeholder** pulls the pane straight back home - so
-  whoever is looking at the origin can reclaim it without touching the view.
-  Closing the view (or pressing `x`) returns it too; either path is safe.
+  whoever is looking at the origin can reclaim it without touching your view.
 - **share** - `link-window` a whole window into your session without moving
-  anything. Attach the viewing client with `-f ignore-size` so sharing never
+  anything. The viewing client is set to `-f ignore-size` so sharing never
   resizes the source.
 
 ## Build
@@ -32,25 +31,53 @@ Requires Go >= 1.22 and tmux >= 3.2.
 
 ## Use
 
-Run `tview`:
+Bind the summon key once:
 
-- Outside tmux, it creates a new session and attaches.
-- Inside tmux, it opens the view as a new window in the current session.
+```sh
+tview install        # binds prefix + V (override: tview install X)
+```
 
-Keys:
+Now, on **any** window, press `prefix` + `V`. A small menu pops up:
 
-| key           | action                                        |
-|---------------|-----------------------------------------------|
-| `j`/`k`       | move cursor                                   |
-| `enter`/`space` | expand/collapse a session/window, or move a pane |
-| `m`           | move the selected pane into the view          |
-| `s`           | share the selected window (non-destructive)   |
-| `x`           | restore the selected item to its origin       |
-| `|` / `-`     | split left-right / top-bottom for the next add |
-| `r`           | refresh                                        |
-| `q`           | quit (restores everything moved)              |
+- **Move a pane here** - opens tmux's built-in `choose-tree` browser (with its
+  live pane preview, search, and filtering). Pick a pane and it is joined into
+  your current window, leaving a placeholder at its origin.
+- **Share a window into this session** - pick a window and it is linked in.
+- **Manage this view (dashboard)** - opens the dashboard listing everything
+  composed into this session (see below). However tmux-view was summoned, the
+  dashboard takes over the pane you launched it from and returns to your shell
+  when closed.
 
-Once a pane is in your view it is a real tmux pane: switch to it with the normal
+There is no dedicated window and no background process: the menu, the tree
+browser, and the compose step are driven by tmux itself, so tmux-view leaves
+nothing running once a pane is placed.
+
+Running `tview` with no arguments inside tmux summons the same menu once, without
+binding a key.
+
+Reclaiming a moved pane is self-service: go to its placeholder (in the origin
+window) and press `Enter`, and the real pane returns home.
+
+### The dashboard
+
+The dashboard lists every pane moved into the current session and every window
+shared into it (it rediscovers these from tmux each second, so it needs nothing
+running in the background). Keys:
+
+| key           | action                                                     |
+|---------------|------------------------------------------------------------|
+| `j`/`k`       | move the cursor                                            |
+| `enter`/`x`   | send the selected item home (restore a pane / unshare)     |
+| `r`           | refresh                                                    |
+| `q`/`esc`     | close the dashboard (the session and its view stay)        |
+| `X`           | end the whole session: return every borrowed pane home, unshare everything, then kill the session (confirm with `X`/`y`) |
+
+Closing the dashboard (`q`) leaves everything composed as it was -- when it took
+over the pane that ran `tview`, that pane returns to your shell. `X` is the
+deliberate teardown: it never destroys panes owned by other sessions -- they are
+returned home first -- and shared windows are unlinked, not killed.
+
+Once a pane is in your window it is a real tmux pane: switch to it with the normal
 tmux keys (`prefix` + arrows) to interact.
 
 ## tmux plugin
