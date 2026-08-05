@@ -29,17 +29,21 @@ Everything hangs off two ideas.
   design bends around: you cannot show one real pane in two places, so bringing
   a pane into a view has to either move it (and leave something behind) or share
   the whole window it lives in.
-- **`MovedItem` is the undo record.** Every compose operation returns a
-  `*MovedItem` carrying exactly what `Restore` needs to reverse it: the moved
-  pane id, its origin session/window, the placeholder id, and the share fields.
-  The caller owns these items and is responsible for restoring them. The library
-  holds no per-operation state of its own -- a `Composer` is just a tmux client
-  plus an optional placeholder-command hook.
+- **`MovedItem` is the undo record, as a sealed variant type.** It is an
+  interface with one concrete case per composition: `MovedPane` (pane id, origin
+  session/window, placeholder) and `SharedWindow` (window, destination session).
+  Each case carries only the fields it needs and knows how to `restore` itself;
+  `Composer.Restore`/`Returned` just dispatch to it. The `restore`/`returned`
+  methods are unexported, so the set of variants is closed to the package (adding
+  a new one -- e.g. a shared pane or moved window -- means adding a struct and its
+  two methods, and nothing else has to switch on a kind). `MovePane` returns
+  `*MovedPane` and `ShareWindow` returns `*SharedWindow`; both satisfy `MovedItem`.
+  The caller owns the items and is responsible for restoring them -- the library
+  holds no per-operation state of its own.
 
 If you find yourself wanting the `Composer` to track "what's currently moved,"
-stop: that state belongs to the caller (see how `cmd/tview` keeps a
-`map[string]*view.MovedItem`). Keeping the library stateless is what lets two
-different front-ends drive it.
+stop: that state belongs to the caller. Keeping the library stateless is what
+lets two different front-ends drive it.
 
 ## The two primitives
 

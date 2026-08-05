@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/justinnguyen/tmux-view/tmux"
-	"github.com/justinnguyen/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/view"
 )
 
 // dashItem is one thing composed into this session: a pane moved in, or a window
@@ -20,7 +20,7 @@ type dashItem struct {
 	kind string // kindPane or kindShare
 	id   string // pane id (kindPane) or window id (kindShare)
 	desc string // pane current command, or window name
-	item *view.MovedItem
+	item view.MovedItem
 }
 
 // label is the item's one-line display form.
@@ -43,7 +43,7 @@ func scanItems(c *tmux.Client, session string) []dashItem {
 	if out, err := c.Run("list-panes", "-s", "-t", session, "-F", paneFmt); err == nil {
 		items = append(items, collectTagged(out, func(f []string) (dashItem, bool) {
 			return dashItem{kind: kindPane, id: f[0], desc: nth(f, 2),
-				item: &view.MovedItem{Kind: view.PaneItem, PaneID: f[0], Placeholder: f[1]}}, true
+				item: &view.MovedPane{PaneID: f[0], Placeholder: f[1]}}, true
 		})...)
 	}
 
@@ -54,7 +54,7 @@ func scanItems(c *tmux.Client, session string) []dashItem {
 				return dashItem{}, false // shared into a different session, not this one
 			}
 			return dashItem{kind: kindShare, id: f[0], desc: nth(f, 2),
-				item: &view.MovedItem{Kind: view.WindowItem, Shared: true, SharedWindow: f[0], DestSession: session}}, true
+				item: &view.SharedWindow{Window: f[0], DestSession: session}}, true
 		})...)
 	}
 	return items

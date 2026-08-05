@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/justinnguyen/tmux-view/tmux"
-	"github.com/justinnguyen/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/view"
 )
 
 // TestDashboardDiscoversAndRestoresMove verifies a moved pane is tagged so
@@ -26,8 +26,8 @@ func TestDashboardDiscoversAndRestoresMove(t *testing.T) {
 	if len(items) != 1 || items[0].kind != kindPane {
 		t.Fatalf("scanItems after move = %+v, want one pane item", items)
 	}
-	if items[0].item.PaneID != src {
-		t.Errorf("discovered pane = %q, want %q", items[0].item.PaneID, src)
+	if items[0].id != src {
+		t.Errorf("discovered pane = %q, want %q", items[0].id, src)
 	}
 
 	if err := m.restoreItem(items[0]); err != nil {

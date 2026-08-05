@@ -1,4 +1,4 @@
-module github.com/justinnguyen/tmux-view
+module github.com/justinnuwin/tmux-view
 
 go 1.26.5
 

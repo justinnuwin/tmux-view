@@ -85,7 +85,7 @@ tmux keys (`prefix` + arrows) to interact.
 With [TPM](https://github.com/tmux/tpm), add to `~/.tmux.conf`:
 
 ```tmux
-set -g @plugin 'justinnguyen/tmux-view'
+set -g @plugin 'justinnuwin/tmux-view'
 ```
 
 Build the binary once (`go build -o tview ./cmd/tview`) so the plugin can find
@@ -96,8 +96,8 @@ it, then reload. The plugin binds `prefix` + `V` to open a view (override with
 
 ```go
 import (
-    "github.com/justinnguyen/tmux-view/tmux"
-    "github.com/justinnguyen/tmux-view/view"
+    "github.com/justinnuwin/tmux-view/tmux"
+    "github.com/justinnuwin/tmux-view/view"
 )
 
 c := tmux.New()

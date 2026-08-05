@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/justinnguyen/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/tmux"
 )
 
 // scratch spins up an isolated tmux server so the test never touches real

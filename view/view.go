@@ -13,25 +13,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/justinnguyen/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/tmux"
 )
 
-// SplitDir is the orientation of a split from the viewer's perspective.
-type SplitDir int
+// SplitDir is the orientation of a split from the viewer's perspective. Its value
+// is the tmux split flag it maps to; the zero value means LeftRight.
+type SplitDir string
 
 const (
-	// LeftRight places the incoming pane beside the target (tmux -h).
-	LeftRight SplitDir = iota
-	// TopBottom places the incoming pane above/below the target (tmux -v).
-	TopBottom
+	LeftRight SplitDir = "-h" // incoming pane beside the target
+	TopBottom SplitDir = "-v" // incoming pane above / below the target
 )
-
-func (d SplitDir) flag() string {
-	if d == TopBottom {
-		return "-v"
-	}
-	return "-h"
-}
 
 // Split describes how an incoming pane divides the target pane.
 type Split struct {
@@ -45,24 +37,29 @@ type Target struct {
 	Pane string // pane id, e.g. "%1"; the pane running the viewer/list
 }
 
-// ItemKind distinguishes a moved pane from a moved/shared window.
-type ItemKind int
+// MovedItem is one thing composed into a view that Composer.Restore can send back
+// to its origin. It is a sealed variant type: the only cases are the concrete
+// structs below. External code can build those and pass them back, but cannot add
+// new variants (the methods are unexported), so Restore can rely on the set being
+// closed. MovePane and ShareWindow return the concrete variant they produce.
+type MovedItem interface {
+	restore(c *Composer) error
+	returned(c *Composer) bool
+}
 
-const (
-	PaneItem ItemKind = iota
-	WindowItem
-)
-
-// MovedItem records everything needed to restore a moved pane to its origin.
-type MovedItem struct {
-	Kind         ItemKind
-	PaneID       string // the pane that was moved (PaneItem)
+// MovedPane is a pane joined into another window with a placeholder left in its
+// origin; restoring it joins the pane back beside the placeholder.
+type MovedPane struct {
+	PaneID       string // "%N" the pane that was moved
 	OriginSess   string
 	OriginWindow string // "@N"
-	Placeholder  string // "%N" placeholder left in the origin window (PaneItem)
-	Shared       bool   // true when produced by ShareWindow (Restore = unlink)
-	SharedWindow string // "@N" linked into the destination (WindowItem/Shared)
-	DestSession  string // session the window was linked into (Shared)
+	Placeholder  string // "%N" placeholder left in the origin window
+}
+
+// SharedWindow is a window linked into another session; restoring it unlinks it.
+type SharedWindow struct {
+	Window      string // "@N" the linked window
+	DestSession string // session it was linked into
 }
 
 // Composer runs view operations against one tmux server.
@@ -151,7 +148,7 @@ while :; do sleep 86400; done
 // MovePane moves srcPane into the target window (splitting dst.Pane) and leaves a
 // placeholder in srcPane's origin window. If focus is false the destination's
 // active pane is left unchanged (join-pane -d).
-func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool) (*MovedItem, error) {
+func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool) (*MovedPane, error) {
 	if err := validPaneID(srcPane); err != nil {
 		return nil, fmt.Errorf("MovePane srcPane: %w", err)
 	}
@@ -174,7 +171,11 @@ func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool)
 	ph = strings.TrimSpace(ph)
 
 	// 2. Join the source pane into the destination window.
-	args := []string{"join-pane", "-s", srcPane, "-t", dst.Pane, split.Dir.flag()}
+	dir := split.Dir
+	if dir == "" {
+		dir = LeftRight
+	}
+	args := []string{"join-pane", "-s", srcPane, "-t", dst.Pane, string(dir)}
 	if split.Before {
 		args = append(args, "-b")
 	}
@@ -190,8 +191,7 @@ func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool)
 		return nil, fmt.Errorf("MovePane: join-pane: %w", err)
 	}
 
-	return &MovedItem{
-		Kind:         PaneItem,
+	return &MovedPane{
 		PaneID:       srcPane,
 		OriginSess:   originSess,
 		OriginWindow: originWin,
@@ -199,62 +199,70 @@ func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool)
 	}, nil
 }
 
-// Restore returns a moved pane to its origin (joining it back next to the
-// placeholder, then killing the placeholder) or unlinks a shared window. It is
-// safe to call more than once and safe when the moved pane's process has since
-// exited.
-func (c *Composer) Restore(item *MovedItem) error {
+// Restore sends a composed item back to its origin. It is safe to call more than
+// once and safe when a moved pane's process has since exited.
+func (c *Composer) Restore(item MovedItem) error {
 	if item == nil {
 		return fmt.Errorf("Restore: nil item")
 	}
-	if item.Shared {
-		// Plain unlink-window (no -k) refuses to remove the last link, so a
-		// window whose origin was closed while shared is never destroyed and its
-		// processes are never killed.
-		_, err := c.tm.Run("unlink-window", "-t", item.DestSession+":"+item.SharedWindow)
-		return err
+	return item.restore(c)
+}
+
+// Returned reports whether an item has already gone back to its origin on its own
+// - e.g. someone pressed Enter in a moved pane's placeholder. Callers that track
+// an active item can poll this to clear their state.
+func (c *Composer) Returned(item MovedItem) bool {
+	return item != nil && item.returned(c)
+}
+
+// restore joins the pane back next to its placeholder, then kills the placeholder.
+func (p *MovedPane) restore(c *Composer) error {
+	if p.Placeholder == "" {
+		return fmt.Errorf("Restore: no placeholder recorded for pane %s", p.PaneID)
 	}
-	if item.Placeholder == "" {
-		return fmt.Errorf("Restore: no placeholder recorded for pane %s", item.PaneID)
-	}
-	if !c.paneExists(item.Placeholder) {
+	if !c.paneExists(p.Placeholder) {
 		// The placeholder is gone: the pane already returned home, e.g. via the
 		// Enter key in the placeholder itself. Nothing left to do.
 		return nil
 	}
-	if !c.paneExists(item.PaneID) {
+	if !c.paneExists(p.PaneID) {
 		// The moved pane's process exited while parked, so there is nothing to
 		// join back. Kill the now-purposeless placeholder to reclaim the slot
 		// instead of leaking it.
-		_, err := c.tm.Run("kill-pane", "-t", item.Placeholder)
+		_, err := c.tm.Run("kill-pane", "-t", p.Placeholder)
 		return err
 	}
-	// Join the pane back adjacent to the placeholder, then remove the
-	// placeholder so the pane expands to reclaim the slot.
-	if _, err := c.tm.Run("join-pane", "-s", item.PaneID, "-t", item.Placeholder, "-h", "-b"); err != nil {
+	// Join the pane back adjacent to the placeholder, then remove the placeholder
+	// so the pane expands to reclaim the slot.
+	if _, err := c.tm.Run("join-pane", "-s", p.PaneID, "-t", p.Placeholder, "-h", "-b"); err != nil {
 		// The placeholder's own Enter path may have raced us and already brought
 		// the pane home; a vanished placeholder means the pane is where we want.
-		if !c.paneExists(item.Placeholder) {
+		if !c.paneExists(p.Placeholder) {
 			return nil
 		}
 		return fmt.Errorf("Restore: join back: %w", err)
 	}
-	if _, err := c.tm.Run("kill-pane", "-t", item.Placeholder); err != nil {
+	if _, err := c.tm.Run("kill-pane", "-t", p.Placeholder); err != nil {
 		return fmt.Errorf("Restore: kill placeholder: %w", err)
 	}
 	return nil
 }
 
-// Returned reports whether a moved pane has already gone back to its origin on
-// its own - e.g. someone pressed Enter in the placeholder. Callers that track an
-// active MovedItem can poll this to clear their state. It is false for shared
-// windows and for items with no placeholder.
-func (c *Composer) Returned(item *MovedItem) bool {
-	if item == nil || item.Shared || item.Placeholder == "" {
-		return false
-	}
-	return !c.paneExists(item.Placeholder)
+func (p *MovedPane) returned(c *Composer) bool {
+	return p.Placeholder != "" && !c.paneExists(p.Placeholder)
 }
+
+// restore unlinks the shared window from its destination session. Plain
+// unlink-window (no -k) refuses to remove a window's last link, so a window whose
+// origin was closed while shared is never destroyed and its processes never
+// killed.
+func (w *SharedWindow) restore(c *Composer) error {
+	_, err := c.tm.Run("unlink-window", "-t", w.DestSession+":"+w.Window)
+	return err
+}
+
+// returned is always false: a shared window has no placeholder to reclaim.
+func (w *SharedWindow) returned(c *Composer) bool { return false }
 
 // SetViewerIgnoreSize marks the client attached to the current session so it no
 // longer participates in tmux's window-size negotiation. Call it before sharing
@@ -268,18 +276,16 @@ func (c *Composer) SetViewerIgnoreSize() error {
 // ShareWindow links a whole window into dstSession without moving it. Pair it
 // with SetViewerIgnoreSize on the viewer so the share does not resize the
 // source.
-func (c *Composer) ShareWindow(srcWindow, dstSession string) (*MovedItem, error) {
+func (c *Composer) ShareWindow(srcWindow, dstSession string) (*SharedWindow, error) {
 	if srcWindow == "" || dstSession == "" {
 		return nil, fmt.Errorf("ShareWindow: srcWindow and dstSession are required")
 	}
 	if _, err := c.tm.Run("link-window", "-s", srcWindow, "-t", dstSession+":"); err != nil {
 		return nil, fmt.Errorf("ShareWindow: link-window: %w", err)
 	}
-	return &MovedItem{
-		Kind:         WindowItem,
-		Shared:       true,
-		SharedWindow: srcWindow,
-		DestSession:  dstSession,
+	return &SharedWindow{
+		Window:      srcWindow,
+		DestSession: dstSession,
 	}, nil
 }
 

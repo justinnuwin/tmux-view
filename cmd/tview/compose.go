@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/justinnguyen/tmux-view/tmux"
-	"github.com/justinnguyen/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/view"
 )
 
 // targetOption is a tmux global option holding the pane a composition targets --
@@ -201,7 +201,7 @@ func composeInto(c *tmux.Client, kind, src, target string) error {
 			return err
 		}
 		// Tag the shared window with its destination session for the dashboard.
-		setTag(c, kindShare, item.SharedWindow, item.DestSession)
+		setTag(c, kindShare, item.Window, item.DestSession)
 		return nil
 	}
 	return fmt.Errorf("__compose: unknown kind %q", kind)

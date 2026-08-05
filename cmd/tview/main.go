@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/justinnguyen/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/tmux"
 )
 
 func main() {

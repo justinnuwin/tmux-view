@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/justinnguyen/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/tmux"
 )
 
 // scratch spins up an isolated tmux server on a per-process socket so tests
