@@ -7,19 +7,27 @@ build and test.
 ## Layout
 
 ```
-tmux/tmux.go        Thin wrapper over the tmux CLI. One Client == one server.
-view/view.go        The composer: move+placeholder and share primitives.
-view/view_test.go   Integration tests against scratch tmux servers.
-cmd/tview/main.go   Subcommand dispatch (install, __summon/__pick/__compose, __dashboard).
+core/tmux.go        Thin wrapper over the tmux CLI. One Client == one server.
+core/view.go        The composer: move+placeholder and share primitives.
+core/view_test.go   Integration tests against scratch tmux servers.
+cmd/tview/main.go   Subcommand dispatch (install, __summon/__compose, __dashboard).
 cmd/tview/compose.go   Key binding, menu, choose-tree, and the compose steps.
 cmd/tview/dashboard.go The manage-this-view window (discovery + restore + end-session).
 tmux-view.tmux      TPM plugin entrypoint (runs `tview install` to bind a key).
 ```
 
-The dependency direction is one way: `cmd/tview` -> `view` -> `tmux`. Nothing
-in `view` or `tmux` knows about the TUI, and nothing knows about any program
-that consumes the library. Keep it that way -- the library must stay usable on
-its own.
+The one boundary that matters is `cmd/tview` (the front-end) vs `core` (the
+reusable library): nothing in `core` knows about the TUI or any program that
+consumes it, which is what lets peepingClaude import `core` without dragging in
+the command. Keep it that way -- `core` must stay usable on its own.
+
+Within `core`, the tmux CLI wrapper (`tmux.go`) and the view composition
+(`view.go`) live in separate files but one package. The file split is the
+boundary; keep the one-way discipline by convention -- `view.go` builds on the
+`Client`/`Session`/`Pane` primitives, and `tmux.go` never reaches back into
+composition. (They were once separate packages, which enforced that at compile
+time, but the package split bought little that the file split doesn't, so they
+were merged.)
 
 ## Data model
 
@@ -89,7 +97,7 @@ shared window never resizes the source.
 ## The placeholder script -- shell portability
 
 The placeholder pane runs an interactive POSIX-sh script (`placeholderScript` in
-`view/view.go`) that draws a boxed status screen and, on Enter, pulls the moved
+`core/view.go`) that draws a boxed status screen and, on Enter, pulls the moved
 pane back home. tmux runs it via the user's **default shell**, which on this
 machine is zsh, so the script has to survive both sh and zsh. Two bugs already
 bit here -- both are load-bearing, do not "simplify" them:
@@ -125,66 +133,60 @@ own id at runtime. The script is swappable per-Composer via the
 - **Pane ids are validated before use.** `validPaneID` rejects anything that
   isn't `%<digits>` before it reaches a command or the placeholder script.
 
-## The front-end (cmd/tview) -- native menu, no resident process
+## The front-end (cmd/tview) -- one floating popup, no resident process
 
 tmux-view is summoned by a key on any window and composes into *that* window.
 There is deliberately **no dedicated window, no anchor pane, and no long-lived
-process**: the whole flow is a chain of native tmux commands plus a few
-short-lived `tview` invocations. That shape came directly from what a resident
-coordinator kept getting wrong -- a popup is a client overlay (not a window
-pane), so it can't host `choose-tree`, and keeping a coordinator alive to host it
-meant an anchor pane and a modal that blocked the composed panes behind it.
+process** -- just a floating dashboard popup plus a few short-lived `tview`
+invocations. The whole UI is that one popup: it lists what's composed and offers
+the compose actions.
 
-The chain, all keyed off one captured target pane:
+The flow:
 
-1. **`install`** binds the key to `run-shell -b '<self> __summon #{pane_id}'`.
-   The binding runs in the client's context, so `#{pane_id}` is the pane that was
-   active when the key was pressed.
-2. **`__summon`** records that pane in the global option `@tview_target`
-   (`targetOption`) and opens `display-menu -c <client>` -- a native tmux menu, so
-   no Bubble Tea, no TTY concerns. The menu items launch `__pick`.
-3. **`__pick move|share`** reads `@tview_target` and runs `choose-tree -Z` over
-   it with a template of `run-shell -b '<self> __compose <kind> %% <target>'`.
-   tmux replaces `%%` with the chosen target on selection.
-4. **`__compose`** does the actual work via the library: the **kind decides
-   interpretation**, not the chosen line's type -- any tmux target resolves to
-   both `#{pane_id}` and `#{window_id}` (see `resolve`), so `move` resolves the
-   selection to a pane and `MovePane`s it into the target's window, `share`
-   resolves it to a window and `ShareWindow`s it into the target's session.
+1. **`install`** binds the key to `run-shell -b '<self> __summon #{pane_id}'`, so
+   `#{pane_id}` is the pane active when the key was pressed -- the compose target.
+2. **`__summon`** opens the dashboard in a floating popup over that pane's client
+   (`display-popup -c <client> -E '<self> __dashboard <session>'`). display-popup
+   blocks `__summon` until the popup closes.
+3. **`__dashboard`** (dashboard.go) is the Bubble Tea dashboard. It lists what's
+   composed; for compose, `m`/`s` record the choice in the `@tview_pick` option
+   and close the popup.
+4. Back in **`__summon`**, once the popup has closed, it reads `@tview_pick`; if
+   the user chose move/share it runs `choose-tree -Z` over the target pane with a
+   template of `run-shell -b '<self> __compose <kind> %%'`. choose-tree runs
+   *after* the popup closes -- it is a client overlay and cannot render underneath
+   one.
+5. **`__compose`** first **validates the selection kind** (`classifySelection`): a
+   move must land on a pane line, a share on a window line, and a session is
+   rejected in both. On a mismatch it flashes a `display-message` and reopens the
+   picker (`openPicker`) rather than composing the wrong thing. On a match it does
+   the work via the library -- `move` `MovePane`s the pane into the target's
+   window, `share` `ShareWindow`s the window in.
 
-Why threading the target through `@tview_target` instead of process state: steps
-2-4 are separate processes (the menu item, `choose-tree`'s template, the compose)
-launched by tmux at different times, so there is no shared memory to hold "the
-pane we are composing into." A global tmux option is the natural carrier.
-
-Per-item reclaim is placeholder-driven (Enter in the placeholder), so the compose
-path itself needs no stored state. `MovePane` still takes a `Target` pane and
-`Split`, so a future placement selector + preview can be added without touching
-the library.
+The pick and the target pane are threaded through the `@tview_pick` and
+`@tview_target` options, not process state, because `__summon`, the popup, and
+`__compose` are separate processes. The target rides in `@tview_target`
+specifically -- **not** the choose-tree template -- because choose-tree
+substitutes a literal `%1` as well as `%%`, so a pane id like `%1` embedded in the
+template would be clobbered by the selection. `classifySelection` keys off the
+target form choose-tree yields (`=sess:win.pane` / `=sess:win.` / `=sess:`);
+`compose_test.go` pins those forms, and the tmux-in-tmux harness live-tests the
+reject-and-reopen (see below). Per-item reclaim is placeholder-driven (Enter in
+the placeholder), so the compose path needs no stored state.
 
 ## The dashboard (dashboard.go)
 
-The menu's third entry opens `__dashboard` -- a Bubble Tea list of everything
-composed into the current session, with keys to send items home and an `X` hotkey
-to end the whole session. (This is why `bubbletea` / `lipgloss` are dependencies
-again; unlike a popup, the dashboard runs in a normal pane with a real tty, so
-Bubble Tea runs without trouble.)
+The dashboard is the single popup, and its two jobs -- compose (`m`/`s`, deferred
+to `__summon` as above) and manage what's already composed (`enter` to jump to an
+item's live view, `x` to send it home, `X` to end the whole session) -- share one
+Bubble Tea model.
 
-The dashboard always takes over the pane tmux-view was launched from, however it
-was summoned. `display-menu` blocks the caller until an item is chosen and runs
-the item's command before returning, so the menu just records the choice in the
-`@tview_action` option and the caller reads it back:
-
-- Bare `tview` runs in a real pane, so it runs `runDashboard` **in process** --
-  the dashboard takes over that pane and, being a child of the shell that
-  launched `tview`, returns to the shell when closed.
-- The key binding's `__summon` runs backgrounded with no pane of its own, so it
-  `send-keys` the `<self> __dashboard` command into the pane the key was pressed
-  on -- as if typed there. That runs it as a child of that pane's shell, giving
-  the same take-over-then-return-to-shell behavior.
-
-Both assume the launch pane is at a shell prompt (the same assumption as typing
-`tview` yourself); send-keys into a full-screen program would misfire.
+A popup can host the dashboard even though it can't host the compose flow: the
+dashboard issues no interactive tmux modes, so Bubble Tea runs in the popup's pty
+exactly as in a real pane (the way `fzf`/`lazygit` do). The one thing that must
+happen outside the popup is `choose-tree`, which is why it is deferred to step 4.
+The session is passed to `__dashboard` as an argument rather than derived from
+`$TMUX_PANE`, since a popup has no window pane of its own to resolve one from.
 
 The hard part is that there is no resident process holding "what's composed", so
 the dashboard **rediscovers it from tmux** via tags written at compose time
@@ -195,7 +197,7 @@ the dashboard **rediscovers it from tmux** via tags written at compose time
   shared into.
 
 `scanItems` lists the session's panes/windows and keeps the tagged ones,
-rebuilding a `view.MovedItem` from each tag -- enough for `view.Restore`. Unset
+rebuilding a `core.MovedItem` from each tag -- enough for `core.Restore`. Unset
 options expand to empty in `-F`, so filtering is just "tag non-empty". A pane
 reclaimed at its origin has left the session, so it simply stops being found;
 `restoreItem` also clears the tag after a restore so a pane moved *within* its
@@ -211,11 +213,13 @@ path against scratch servers (no client needed -- only the interactive summon
 menu and choose-tree do). The `endSession` test borrows a pane from a *second*
 session to prove it is sent home rather than killed with the session.
 
-Testing caveat: `display-menu` and `choose-tree` need an attached client, so the
-summon/pick steps can't run on a headless scratch server. `compose_test.go`
-covers the part that can -- `resolve` and `composeInto` (move into a window with
-a placeholder left behind, the self-move no-op, and share linking a window) --
-against real scratch servers. The menu/tree interaction needs a live client.
+Testing split: `display-popup` and `choose-tree` need an attached client, so the
+summon/compose steps can't run on a plain headless scratch server.
+`compose_test.go` covers the pure/headless part -- `classifySelection`,
+`resolve`, and `composeInto` (move into a window with a placeholder left behind,
+the self-move no-op, and share linking a window) -- against real scratch servers.
+The interactive popup/choose-tree flow is covered by the live suite (see "Live
+(interaction) tests" under Test).
 
 ## Build
 
@@ -243,11 +247,35 @@ so they never touch your real sessions. Conventions that keep them reliable:
 - These are real-tmux integration tests, not mocks. They are the proof that the
   primitives actually compose and restore; keep new behavior covered by one.
 
+### Live (interaction) tests
+
+The interactive UI -- the dashboard popup, `choose-tree`, the reject-and-reopen
+-- can't be asserted with plain `capture-pane`, because `display-popup` and
+`choose-tree` are *client-side overlays*: server-side `capture-pane` never sees
+them. `cmd/tview/live_test.go` gets around this with a **tmux-in-tmux harness**:
+it runs an inner tmux client inside a pane of an *outer* tmux server, drives it
+with the outer server's `send-keys`, and asserts on the outer server's
+`capture-pane` -- which renders exactly what the inner client draws, overlays
+included.
+
+They are slow, timing-based (they poll captures rather than sleep), and gated
+behind a build tag so the normal suite stays fast:
+
+```sh
+go test -tags livetest ./cmd/tview/
+```
+
+The harness builds the real `tview` binary once and starts both servers with
+`-f /dev/null` for predictable, config-free behavior. These tests are the only
+automated coverage of the popup/choose-tree flow, and have already caught two
+real bugs (an empty-state render glitch and the choose-tree `%1`-substitution
+collision) -- extend them when you touch that flow.
+
 ## Development preferences
 
 - **Keep the library front-end-agnostic.** No import of, reference to, or
-  comment about any specific consuming program in `view/` or `tmux/`. Doc
-  comments describe a function in terms of its own inputs and outputs.
+  comment about any specific consuming program in `core/`. Doc comments describe
+  a function in terms of its own inputs and outputs.
 - **Stateless composer, caller-owned undo.** New operations return a
   `MovedItem` (or extend it) rather than stashing state inside `Composer`.
 - **Prefer reversible and non-destructive.** Given a choice, pick the tmux verb

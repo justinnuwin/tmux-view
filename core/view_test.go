@@ -1,4 +1,4 @@
-package view
+package core
 
 import (
 	"fmt"
@@ -7,26 +7,24 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/justinnuwin/tmux-view/tmux"
 )
 
 // scratch spins up an isolated tmux server on a per-process socket so tests
 // never touch the user's real sessions. It returns a Client and a cleanup func.
-func scratch(t *testing.T) *tmux.Client {
+func scratch(t *testing.T) *Client {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
 	sock := fmt.Sprintf("tview-test-%d-%s", os.Getpid(),
 		strings.NewReplacer("/", "_").Replace(t.Name()))
-	c := tmux.OnSocket(sock)
+	c := OnSocket(sock)
 	t.Cleanup(func() { _, _ = c.Run("kill-server") })
 	return c
 }
 
 // newSession creates a detached, fixed-size session and returns its first pane id.
-func newSession(t *testing.T, c *tmux.Client, name string) string {
+func newSession(t *testing.T, c *Client, name string) string {
 	t.Helper()
 	out, err := c.Run("new-session", "-d", "-s", name, "-x", "200", "-y", "50",
 		"-P", "-F", "#{pane_id}")
@@ -37,7 +35,7 @@ func newSession(t *testing.T, c *tmux.Client, name string) string {
 }
 
 // panesIn returns the pane ids in the given "session:window" or window target.
-func panesIn(t *testing.T, c *tmux.Client, target string) []string {
+func panesIn(t *testing.T, c *Client, target string) []string {
 	t.Helper()
 	out, err := c.Run("list-panes", "-t", target, "-F", "#{pane_id}")
 	if err != nil {
@@ -133,6 +131,60 @@ func TestMoveAndRestore(t *testing.T) {
 	if contains(origAfter, item.Placeholder) {
 		t.Fatalf("placeholder %s still present after restore: %v", item.Placeholder, origAfter)
 	}
+}
+
+// field returns one -F field of a target via display-message.
+func field(t *testing.T, c *Client, target, format string) string {
+	t.Helper()
+	out, err := c.Run("display-message", "-p", "-t", target, "-F", format)
+	if err != nil {
+		t.Fatalf("display-message %s %s: %v", target, format, err)
+	}
+	return strings.TrimSpace(out)
+}
+
+// TestRestoreDoesNotStealFocus checks that returning a moved pane does not yank
+// the origin session's client to the pane's window.
+func TestRestoreDoesNotStealFocus(t *testing.T) {
+	c := scratch(t)
+	comp := NewComposer(c)
+
+	srcPane := newSession(t, c, "src")
+	viewPane := newSession(t, c, "view")
+	originWin := field(t, c, srcPane, "#{window_id}")
+
+	// Give "src" a second window and leave it focused there, so restoring the pane
+	// into originWin is a visible jump if it steals focus.
+	other := strings.TrimSpace(mustRun(t, c, "new-window", "-t", "src:", "-P", "-F", "#{window_id}"))
+	if field(t, c, "src", "#{window_id}") != other {
+		t.Fatalf("precondition: src current window != new window")
+	}
+
+	item, err := comp.MovePane(srcPane, Target{Pane: viewPane}, Split{Dir: LeftRight}, false)
+	if err != nil {
+		t.Fatalf("MovePane: %v", err)
+	}
+	if err := comp.Restore(item); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	if cur := field(t, c, "src", "#{window_id}"); cur != other {
+		t.Errorf("Restore stole focus: src current window = %s, want %s (pane returned to %s)",
+			cur, other, originWin)
+	}
+	if !contains(panesIn(t, c, originWin), srcPane) {
+		t.Errorf("pane %s not restored to origin window %s", srcPane, originWin)
+	}
+}
+
+// mustRun runs a tmux command and returns its trimmed output, failing on error.
+func mustRun(t *testing.T, c *Client, args ...string) string {
+	t.Helper()
+	out, err := c.Run(args...)
+	if err != nil {
+		t.Fatalf("tmux %v: %v: %s", args, err, out)
+	}
+	return out
 }
 
 // waitUntil polls cond up to ~3s, returning false on timeout.

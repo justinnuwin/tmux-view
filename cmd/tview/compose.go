@@ -5,14 +5,19 @@ import (
 	"os"
 	"strings"
 
-	"github.com/justinnuwin/tmux-view/tmux"
-	"github.com/justinnuwin/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/core"
 )
 
-// targetOption is a tmux global option holding the pane a composition targets --
-// the pane that was active when tmux-view was summoned. The menu, choose-tree,
-// and compose steps run as separate short-lived tmux commands, so the target is
-// threaded through this option rather than through process state.
+// pickOption is a tmux global option the dashboard sets when the user chooses to
+// compose ("move" or "share"). The summon process reads it back after the popup
+// closes -- separate processes, so the choice is threaded through an option
+// rather than shared memory.
+const pickOption = "@tview_pick"
+
+// targetOption holds the pane a composition targets (the pane tmux-view was
+// summoned from). It is threaded through an option, not the choose-tree template,
+// because choose-tree substitutes a literal "%1" as well as "%%" -- and a pane id
+// like "%1" embedded in the template would be clobbered by that substitution.
 const targetOption = "@tview_target"
 
 // Composed items are tagged with tmux user options at compose time so the
@@ -40,19 +45,15 @@ func tagFor(kind string) (scope, name string) {
 
 // setTag records the tag identifying a composed item so the dashboard finds it;
 // clearTag removes it once the item is restored.
-func setTag(c *tmux.Client, kind, id, val string) {
+func setTag(c *core.Client, kind, id, val string) {
 	scope, name := tagFor(kind)
 	_, _ = c.Run("set-option", scope, "-t", id, name, val)
 }
 
-func clearTag(c *tmux.Client, kind, id string) {
+func clearTag(c *core.Client, kind, id string) {
 	scope, name := tagFor(kind)
 	_, _ = c.Run("set-option", scope, "-u", "-t", id, name)
 }
-
-// tviewAction is a global option the menu sets to the chosen action, read back by
-// the summoning process so it can open the dashboard in the right place.
-const tviewAction = "@tview_action"
 
 func selfPath() string {
 	if p, err := os.Executable(); err == nil {
@@ -64,7 +65,7 @@ func selfPath() string {
 // runInstall binds a key (prefix table) so tmux-view can be summoned over any
 // window. The key defaults to @tmux_view_key, then "V".
 func runInstall(args []string) error {
-	c := tmux.New()
+	c := core.New()
 	key := "V"
 	if len(args) > 0 && args[0] != "" {
 		key = args[0]
@@ -74,7 +75,7 @@ func runInstall(args []string) error {
 		}
 	}
 	// The key runs __summon in the background with the pressed pane substituted;
-	// __summon captures the target and shows the menu.
+	// __summon opens the popup over that pane's client.
 	cmd := fmt.Sprintf("%s __summon #{pane_id}", selfPath())
 	if _, err := c.Run("bind-key", key, "run-shell", "-b", cmd); err != nil {
 		return err
@@ -83,93 +84,104 @@ func runInstall(args []string) error {
 	return nil
 }
 
-// runSummon captures the given pane as the composition target and opens the menu.
-// It is the key-binding path: __summon runs backgrounded with no pane of its own,
-// so a chosen dashboard is launched into the pane the key was pressed on -- as if
-// typed there -- to match bare `tview` (takes over the pane, returns to the shell
-// when closed) instead of opening a new window.
+// runSummon is the entry the key binding fires (backgrounded) with the pressed
+// pane as the composition target.
 func runSummon(args []string) error {
 	if len(args) < 1 || args[0] == "" {
 		return fmt.Errorf("__summon: pane required")
 	}
-	c := tmux.New()
-	pane := args[0]
-	action, err := summonMenu(c, pane)
+	return summon(core.New(), args[0])
+}
+
+// summon opens the tmux-view dashboard in a floating popup over pane's client and,
+// once it closes, runs choose-tree over pane if the user chose to compose. Compose
+// happens after the popup closes because choose-tree is a client overlay and
+// cannot render while the popup is up. pane is the target a move/share composes
+// into -- the pane tmux-view was summoned from.
+func summon(c *core.Client, pane string) error {
+	client, err := resolve(c, pane, "#{client_name}")
+	if err != nil || client == "" {
+		return fmt.Errorf("no client attached to pane %s", pane)
+	}
+	sess, err := resolve(c, pane, "#{session_name}")
 	if err != nil {
 		return err
 	}
-	if action == "dashboard" {
-		_, err = c.Run("send-keys", "-t", pane, selfPath()+" __dashboard", "Enter")
+	if _, err := c.Run("set-option", "-g", pickOption, ""); err != nil {
+		return err
 	}
+	if _, err := c.Run("set-option", "-g", targetOption, pane); err != nil {
+		return err
+	}
+	self := selfPath()
+	// display-popup blocks until the dashboard closes.
+	if _, err := c.Run("display-popup", "-c", client, "-E", "-w", "70%", "-h", "60%",
+		self, "__dashboard", sess); err != nil {
+		return err
+	}
+	switch pick, _ := c.Run("show-option", "-gqv", pickOption); strings.TrimSpace(pick) {
+	case "move", "share":
+		return openPicker(c, strings.TrimSpace(pick), pane)
+	}
+	return nil
+}
+
+// openPicker runs choose-tree over pane so the user picks a source for a
+// move/share. The chosen source is substituted for "%%" and handed to __compose;
+// the target pane rides in targetOption, not the template (see targetOption).
+func openPicker(c *core.Client, kind, pane string) error {
+	template := fmt.Sprintf("run-shell -b '%s __compose %s %%%%'", selfPath(), kind)
+	_, err := c.Run("choose-tree", "-Z", "-t", pane, template)
 	return err
 }
 
-// summonMenu records pane as the target and shows the tmux-view menu on the
-// client viewing it, returning the action the user chose ("dashboard" or ""). The
-// move/share items launch choose-tree via __pick themselves; the dashboard item
-// only records the choice so the caller opens it in the right place. display-menu
-// blocks until the menu closes, and the item command runs before it returns, so
-// the option read afterwards reflects the selection.
-func summonMenu(c *tmux.Client, pane string) (string, error) {
-	if _, err := c.Run("set-option", "-g", tviewAction, ""); err != nil {
-		return "", err
+// classifySelection reports what a choose-tree target refers to: choose-tree
+// yields "=sess:win.pane" for a pane, "=sess:win." for a window (trailing dot,
+// no pane), and "=sess:" for a session (trailing colon).
+func classifySelection(target string) string {
+	switch {
+	case strings.HasSuffix(target, ":"):
+		return "session"
+	case strings.HasSuffix(target, "."):
+		return "window"
+	default:
+		return "pane"
 	}
-	if _, err := c.Run("set-option", "-g", targetOption, pane); err != nil {
-		return "", err
-	}
-	client, err := resolve(c, pane, "#{client_name}")
-	if err != nil || client == "" {
-		return "", fmt.Errorf("no client attached to pane %s", pane)
-	}
-	self := selfPath()
-	if _, err := c.Run("display-menu", "-c", client, "-T", "#[align=centre] tmux-view ",
-		"-x", "C", "-y", "C",
-		"Move a pane here", "m", fmt.Sprintf("run-shell -b '%s __pick move'", self),
-		"Share a window into this session", "s", fmt.Sprintf("run-shell -b '%s __pick share'", self),
-		"Manage this view (dashboard)", "d", fmt.Sprintf("set-option -g %s dashboard", tviewAction),
-		"Cancel", "q", "",
-	); err != nil {
-		return "", err
-	}
-	action, _ := c.Run("show-option", "-gqv", tviewAction)
-	return strings.TrimSpace(action), nil
 }
 
-// runPick opens choose-tree over the target pane so the user can select a source;
-// on selection, choose-tree runs __compose with the chosen target substituted for
-// "%%". kind is "move" or "share".
-func runPick(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("__pick: kind required")
+// runCompose is invoked by choose-tree's template with the chosen target. It
+// enforces that the selection matches the action -- a move needs a pane, a share
+// needs a window -- and on a mismatch nudges the user and reopens the picker
+// rather than silently composing the wrong thing.
+func runCompose(args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("__compose: kind and src required")
 	}
-	kind := args[0]
-	c := tmux.New()
+	kind, src := args[0], args[1]
+	c := core.New()
 	target, err := c.Run("show-option", "-gv", targetOption)
 	if err != nil {
 		return err
 	}
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return fmt.Errorf("__pick: no target pane captured")
+	if target = strings.TrimSpace(target); target == "" {
+		return fmt.Errorf("__compose: no target pane captured")
 	}
-	template := fmt.Sprintf("run-shell -b '%s __compose %s %%%% %s'", selfPath(), kind, target)
-	_, err = c.Run("choose-tree", "-Z", "-t", target, template)
-	return err
-}
 
-// runCompose performs the actual composition. args are: kind, srcTarget,
-// targetPane. srcTarget is whatever choose-tree yielded; the kind decides whether
-// it is resolved to a pane (move) or a window (share).
-func runCompose(args []string) error {
-	if len(args) < 3 {
-		return fmt.Errorf("__compose: kind src target required")
+	want := "pane"
+	if kind == "share" {
+		want = "window"
 	}
-	return composeInto(tmux.New(), args[0], args[1], args[2])
+	if got := classifySelection(src); got != want {
+		_, _ = c.Run("display-message", "-t", target,
+			fmt.Sprintf("tmux-view: select a %s, not a %s", want, got))
+		return openPicker(c, kind, target) // let the user try again
+	}
+	return composeInto(c, kind, src, target)
 }
 
 // composeInto is the testable core of runCompose.
-func composeInto(c *tmux.Client, kind, src, target string) error {
-	comp := view.NewComposer(c)
+func composeInto(c *core.Client, kind, src, target string) error {
+	comp := core.NewComposer(c)
 	switch kind {
 	case "move":
 		pane, err := resolve(c, src, "#{pane_id}")
@@ -179,7 +191,7 @@ func composeInto(c *tmux.Client, kind, src, target string) error {
 		if pane == target {
 			return nil // selecting the target pane itself is a no-op, not an error
 		}
-		item, err := comp.MovePane(pane, view.Target{Pane: target}, view.Split{Dir: view.LeftRight}, false)
+		item, err := comp.MovePane(pane, core.Target{Pane: target}, core.Split{Dir: core.LeftRight}, false)
 		if err != nil {
 			return err
 		}
@@ -208,7 +220,7 @@ func composeInto(c *tmux.Client, kind, src, target string) error {
 }
 
 // resolve maps a tmux target to a single id/field via the given -F format.
-func resolve(c *tmux.Client, target, format string) (string, error) {
+func resolve(c *core.Client, target, format string) (string, error) {
 	out, err := c.Run("display-message", "-p", "-t", target, "-F", format)
 	if err != nil {
 		return "", err

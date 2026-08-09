@@ -7,19 +7,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/justinnuwin/tmux-view/tmux"
+	"github.com/justinnuwin/tmux-view/core"
 )
 
 // scratch spins up an isolated tmux server so the test never touches real
 // sessions. The socket name includes the pid and test name to avoid collisions.
-func scratch(t *testing.T) *tmux.Client {
+func scratch(t *testing.T) *core.Client {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
 	sock := fmt.Sprintf("tview-cmd-%d-%s", os.Getpid(),
 		strings.NewReplacer("/", "_").Replace(t.Name()))
-	c := tmux.OnSocket(sock)
+	c := core.OnSocket(sock)
 	if _, err := c.Run("new-session", "-d", "-s", "a", "-x", "80", "-y", "24"); err != nil {
 		t.Fatalf("new-session: %v", err)
 	}
@@ -27,7 +27,7 @@ func scratch(t *testing.T) *tmux.Client {
 	return c
 }
 
-func mustRun(t *testing.T, c *tmux.Client, args ...string) string {
+func mustRun(t *testing.T, c *core.Client, args ...string) string {
 	t.Helper()
 	out, err := c.Run(args...)
 	if err != nil {
@@ -37,9 +37,25 @@ func mustRun(t *testing.T, c *tmux.Client, args ...string) string {
 }
 
 // field returns one -F field of a tmux target via display-message.
-func field(t *testing.T, c *tmux.Client, target, format string) string {
+func field(t *testing.T, c *core.Client, target, format string) string {
 	t.Helper()
 	return mustRun(t, c, "display-message", "-p", "-t", target, "-F", format)
+}
+
+// TestClassifySelection pins the choose-tree target forms so a move accepts only
+// panes and a share only windows (see the harness capture in cmd/tview docs).
+func TestClassifySelection(t *testing.T) {
+	cases := map[string]string{
+		"=work:1.%0":     "pane",
+		"=my-sess:3.%12": "pane",
+		"=work:1.":       "window",
+		"=work:":         "session",
+	}
+	for target, want := range cases {
+		if got := classifySelection(target); got != want {
+			t.Errorf("classifySelection(%q) = %q, want %q", target, got, want)
+		}
+	}
 }
 
 // TestResolveFields confirms a single target resolves to the pane, window, and

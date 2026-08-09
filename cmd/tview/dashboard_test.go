@@ -4,8 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/justinnuwin/tmux-view/tmux"
-	"github.com/justinnuwin/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/core"
 )
 
 // TestDashboardDiscoversAndRestoresMove verifies a moved pane is tagged so
@@ -21,7 +20,7 @@ func TestDashboardDiscoversAndRestoresMove(t *testing.T) {
 		t.Fatalf("composeInto move: %v", err)
 	}
 
-	m := &dashModel{comp: view.NewComposer(c), client: c, session: "a"}
+	m := &dashModel{comp: core.NewComposer(c), client: c, session: "a"}
 	items := scanItems(c, "a")
 	if len(items) != 1 || items[0].kind != kindPane {
 		t.Fatalf("scanItems after move = %+v, want one pane item", items)
@@ -52,7 +51,7 @@ func TestDashboardDiscoversAndRestoresShare(t *testing.T) {
 		t.Fatalf("composeInto share: %v", err)
 	}
 
-	m := &dashModel{comp: view.NewComposer(c), client: c, session: "a"}
+	m := &dashModel{comp: core.NewComposer(c), client: c, session: "a"}
 	items := scanItems(c, "a")
 	if len(items) != 1 || items[0].kind != kindShare {
 		t.Fatalf("scanItems after share = %+v, want one share item", items)
@@ -85,7 +84,7 @@ func TestEndSessionRestoresThenKills(t *testing.T) {
 		t.Fatalf("expected the borrowed pane in session a's scan, got %+v", got)
 	}
 
-	m := &dashModel{comp: view.NewComposer(c), client: c, session: "a"}
+	m := &dashModel{comp: core.NewComposer(c), client: c, session: "a"}
 	m.reload()
 	m.endSession()
 
@@ -100,12 +99,12 @@ func TestEndSessionRestoresThenKills(t *testing.T) {
 
 // paneAlive reports whether pane still refers to a live pane; resolve returns a
 // different id (tmux falls back to the current pane) when the target is gone.
-func paneAlive(c *tmux.Client, pane string) bool {
+func paneAlive(c *core.Client, pane string) bool {
 	got, err := resolve(c, pane, "#{pane_id}")
 	return err == nil && got == pane
 }
 
-func sessionExists(c *tmux.Client, name string) bool {
+func sessionExists(c *core.Client, name string) bool {
 	out, err := c.Run("list-sessions", "-F", "#{session_name}")
 	if err != nil {
 		return false

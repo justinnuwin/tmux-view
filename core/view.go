@@ -1,19 +1,21 @@
-// Package view composes tmux "views": it pulls panes and windows from existing
+// Package core composes tmux "views" -- pulling panes and windows from existing
 // sessions into a destination window, non-destructively where possible and
-// reversibly otherwise.
+// reversibly otherwise -- on top of a thin wrapper over the tmux command-line
+// binary (Client). It has no dependencies beyond the tmux CLI.
 //
 // The default primitive is move+placeholder: a pane is joined into the
 // destination window (join-pane) while a labeled placeholder pane is left in the
 // source window so the source layout survives and the move can be reversed. The
 // alternate is share (link-window), which shares a whole window into another
 // session without moving anything.
-package view
+//
+// A Client targets one tmux server; OnSocket points it at a scratch server
+// (`tmux -L <name>`) so tests never touch real sessions.
+package core
 
 import (
 	"fmt"
 	"strings"
-
-	"github.com/justinnuwin/tmux-view/tmux"
 )
 
 // SplitDir is the orientation of a split from the viewer's perspective. Its value
@@ -50,31 +52,31 @@ type MovedItem interface {
 // MovedPane is a pane joined into another window with a placeholder left in its
 // origin; restoring it joins the pane back beside the placeholder.
 type MovedPane struct {
-	PaneID       string // "%N" the pane that was moved
+	PaneID       string // the pane that was moved
 	OriginSess   string
-	OriginWindow string // "@N"
-	Placeholder  string // "%N" placeholder left in the origin window
+	OriginWindow string
+	Placeholder  string // placeholder left in the origin window
 }
 
 // SharedWindow is a window linked into another session; restoring it unlinks it.
 type SharedWindow struct {
-	Window      string // "@N" the linked window
+	Window      string // the linked window
 	DestSession string // session it was linked into
 }
 
 // Composer runs view operations against one tmux server.
 type Composer struct {
-	tm *tmux.Client
+	tm *Client
 	// PlaceholderCmd builds the shell command a placeholder pane runs, given the
 	// id of the pane that was moved out. If nil, defaultPlaceholderCmd is used.
 	PlaceholderCmd func(movedPaneID string) string
 }
 
 // NewComposer returns a Composer using the given tmux client.
-func NewComposer(tm *tmux.Client) *Composer { return &Composer{tm: tm} }
+func NewComposer(tm *Client) *Composer { return &Composer{tm: tm} }
 
 // Scan returns the current server tree.
-func (c *Composer) Scan() ([]tmux.Session, error) { return c.tm.Scan() }
+func (c *Composer) Scan() ([]Session, error) { return c.tm.Scan() }
 
 func (c *Composer) placeholderCmd(movedPaneID string) string {
 	if c.PlaceholderCmd != nil {
@@ -233,8 +235,10 @@ func (p *MovedPane) restore(c *Composer) error {
 		return err
 	}
 	// Join the pane back adjacent to the placeholder, then remove the placeholder
-	// so the pane expands to reclaim the slot.
-	if _, err := c.tm.Run("join-pane", "-s", p.PaneID, "-t", p.Placeholder, "-h", "-b"); err != nil {
+	// so the pane expands to reclaim the slot. -d so the origin session's client
+	// is not yanked to this window -- restoring is a background operation and must
+	// not steal focus from whoever is looking at the origin.
+	if _, err := c.tm.Run("join-pane", "-d", "-s", p.PaneID, "-t", p.Placeholder, "-h", "-b"); err != nil {
 		// The placeholder's own Enter path may have raced us and already brought
 		// the pane home; a vanished placeholder means the pane is where we want.
 		if !c.paneExists(p.Placeholder) {

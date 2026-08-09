@@ -1,9 +1,4 @@
-// Package tmux is a thin, testable wrapper over the tmux command-line binary.
-//
-// A Client targets one tmux server. The default server is used unless a socket
-// name is given (OnSocket), which lets tests run against a scratch server
-// created with `tmux -L <name>` without touching the user's real sessions.
-package tmux
+package core
 
 import (
 	"fmt"

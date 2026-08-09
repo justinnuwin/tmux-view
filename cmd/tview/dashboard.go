@@ -2,25 +2,23 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/justinnuwin/tmux-view/tmux"
-	"github.com/justinnuwin/tmux-view/view"
+	"github.com/justinnuwin/tmux-view/core"
 )
 
 // dashItem is one thing composed into this session: a pane moved in, or a window
-// shared in. item carries exactly what view.Restore needs to undo it; id/desc are
+// shared in. item carries exactly what core.Restore needs to undo it; id/desc are
 // its display fields, and id doubles as the tag target.
 type dashItem struct {
 	kind string // kindPane or kindShare
 	id   string // pane id (kindPane) or window id (kindShare)
 	desc string // pane current command, or window name
-	item view.MovedItem
+	item core.MovedItem
 }
 
 // label is the item's one-line display form.
@@ -36,14 +34,14 @@ func (it dashItem) label() string {
 // moved pane carries its placeholder id, a shared window carries its
 // destination session. A pane reclaimed at its origin has left this session and
 // so simply stops being found.
-func scanItems(c *tmux.Client, session string) []dashItem {
+func scanItems(c *core.Client, session string) []dashItem {
 	var items []dashItem
 
 	paneFmt := "#{pane_id}\x1f#{" + tagPlaceholder + "}\x1f#{pane_current_command}"
 	if out, err := c.Run("list-panes", "-s", "-t", session, "-F", paneFmt); err == nil {
 		items = append(items, collectTagged(out, func(f []string) (dashItem, bool) {
 			return dashItem{kind: kindPane, id: f[0], desc: nth(f, 2),
-				item: &view.MovedPane{PaneID: f[0], Placeholder: f[1]}}, true
+				item: &core.MovedPane{PaneID: f[0], Placeholder: f[1]}}, true
 		})...)
 	}
 
@@ -54,7 +52,7 @@ func scanItems(c *tmux.Client, session string) []dashItem {
 				return dashItem{}, false // shared into a different session, not this one
 			}
 			return dashItem{kind: kindShare, id: f[0], desc: nth(f, 2),
-				item: &view.SharedWindow{Window: f[0], DestSession: session}}, true
+				item: &core.SharedWindow{Window: f[0], DestSession: session}}, true
 		})...)
 	}
 	return items
@@ -94,33 +92,29 @@ func nonEmptyLines(s string) []string {
 	return out
 }
 
-// runDashboard is the __dashboard entry point: a window opened in the current
-// session that lists what tmux-view has composed there and lets the user send
-// items home, or end the whole session at once.
-func runDashboard() error {
-	self := os.Getenv("TMUX_PANE")
-	if self == "" {
-		return fmt.Errorf("__dashboard must run inside a tmux pane")
+// runDashboard is the __dashboard entry point, run inside a floating popup. It
+// lists what tmux-view has composed into the given session and lets the user send
+// items home, or end the whole session at once. The session is passed in rather
+// than derived from the environment, since a popup has no window pane of its own.
+func runDashboard(args []string) error {
+	if len(args) < 1 || args[0] == "" {
+		return fmt.Errorf("__dashboard: session required")
 	}
-	c := tmux.New()
-	session, err := resolve(c, self, "#{session_name}")
-	if err != nil {
-		return err
-	}
+	c := core.New()
 	m := &dashModel{
-		comp:    view.NewComposer(c),
+		comp:    core.NewComposer(c),
 		client:  c,
-		session: session,
-		status:  "close with q; the session and its composition stay",
+		session: args[0],
+		status:  "m/s to compose, enter to jump to a view, x to send it back",
 	}
 	m.reload()
-	_, err = tea.NewProgram(m, tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
 	return err
 }
 
 type dashModel struct {
-	comp    *view.Composer
-	client  *tmux.Client
+	comp    *core.Composer
+	client  *core.Client
 	session string
 
 	items   []dashItem
@@ -170,7 +164,11 @@ func (m *dashModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "q", "esc":
-		return m, tea.Quit // closes just this window; the session stays
+		return m, tea.Quit // closes the popup; the session stays
+	case "m":
+		return m, m.compose("move")
+	case "s":
+		return m, m.compose("share")
 	case "j", "down":
 		if m.cursor < len(m.items)-1 {
 			m.cursor++
@@ -185,7 +183,9 @@ func (m *dashModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.items) > 0 {
 			m.cursor = len(m.items) - 1
 		}
-	case "enter", "x":
+	case "enter":
+		return m, m.gotoSelected()
+	case "x":
 		m.restoreSelected()
 	case "r":
 		m.reload()
@@ -195,6 +195,37 @@ func (m *dashModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status = "end session? this returns every pane home, unshares all, then kills the session -- press X again (or y) to confirm"
 	}
 	return m, nil
+}
+
+// compose records the chosen compose kind ("move"/"share") and closes the popup.
+// The summon process reads the pick back and runs choose-tree over the target
+// pane -- it can only render once this popup is gone.
+func (m *dashModel) compose(kind string) tea.Cmd {
+	_, _ = m.client.Run("set-option", "-g", pickOption, kind)
+	return tea.Quit
+}
+
+// gotoSelected switches the client to the selected item's window (and its pane,
+// for a moved pane) and closes the popup, so the user lands on the live view. A
+// shared window is qualified by session because it is linked into more than one.
+func (m *dashModel) gotoSelected() tea.Cmd {
+	if m.cursor < 0 || m.cursor >= len(m.items) {
+		m.status = "nothing to go to"
+		return nil
+	}
+	it := m.items[m.cursor]
+	target := it.id
+	if it.kind == kindShare {
+		target = m.session + ":" + it.id
+	}
+	if _, err := m.client.Run("select-window", "-t", target); err != nil {
+		m.status = "go to failed: " + err.Error()
+		return nil
+	}
+	if it.kind == kindPane {
+		_, _ = m.client.Run("select-pane", "-t", it.id)
+	}
+	return tea.Quit
 }
 
 func (m *dashModel) restoreSelected() {
@@ -248,7 +279,8 @@ func (m *dashModel) View() string {
 		dimStyle.Render(fmt.Sprintf("  session %s  %d item(s)", m.session, len(m.items))) + "\n\n")
 
 	if len(m.items) == 0 {
-		b.WriteString(dimStyle.Render("Nothing is composed into this session.\n"))
+		b.WriteString(dimStyle.Render("Nothing composed into this session yet.") + "\n")
+		b.WriteString(dimStyle.Render("Press m to move a pane in, or s to share a window.") + "\n")
 	}
 	for i, it := range m.items {
 		gutter := "  "
@@ -260,7 +292,7 @@ func (m *dashModel) View() string {
 		b.WriteString(gutter + line + "\n")
 	}
 
-	help := "j/k move  enter/x send back  r refresh  q close window  X end session"
+	help := "m move pane  s share window  enter go to  x send back  r refresh  q close  X end"
 	b.WriteString("\n" + dimStyle.Render(help) + "\n")
 	if m.confirm {
 		b.WriteString(warnStyle.Render(m.status) + "\n")

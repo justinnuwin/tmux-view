@@ -4,7 +4,7 @@ Pull existing tmux panes and windows into whatever window you are on. Press a
 key, pick a pane from tmux's own tree browser, and it joins your current window
 beside your work -- leaving a placeholder at its origin so the move is reversible.
 
-It is also a small Go library (`tmux`, `view`) for composing views of tmux
+It is also a small Go library (the `core` package) for composing views of tmux
 sessions from your own Go programs, and it has no external dependencies.
 
 ## How it works
@@ -37,45 +37,35 @@ Bind the summon key once:
 tview install        # binds prefix + V (override: tview install X)
 ```
 
-Now, on **any** window, press `prefix` + `V`. A small menu pops up:
-
-- **Move a pane here** - opens tmux's built-in `choose-tree` browser (with its
-  live pane preview, search, and filtering). Pick a pane and it is joined into
-  your current window, leaving a placeholder at its origin.
-- **Share a window into this session** - pick a window and it is linked in.
-- **Manage this view (dashboard)** - opens the dashboard listing everything
-  composed into this session (see below). However tmux-view was summoned, the
-  dashboard takes over the pane you launched it from and returns to your shell
-  when closed.
-
-There is no dedicated window and no background process: the menu, the tree
-browser, and the compose step are driven by tmux itself, so tmux-view leaves
-nothing running once a pane is placed.
-
-Running `tview` with no arguments inside tmux summons the same menu once, without
-binding a key.
-
-Reclaiming a moved pane is self-service: go to its placeholder (in the origin
-window) and press `Enter`, and the real pane returns home.
-
-### The dashboard
-
-The dashboard lists every pane moved into the current session and every window
-shared into it (it rediscovers these from tmux each second, so it needs nothing
-running in the background). Keys:
+Now, on **any** window, press `prefix` + `V` (or run `tview` inside tmux). A
+single floating **dashboard** pops up over your current window: it lists
+everything composed into the session and offers the compose actions. Keys:
 
 | key           | action                                                     |
 |---------------|------------------------------------------------------------|
-| `j`/`k`       | move the cursor                                            |
-| `enter`/`x`   | send the selected item home (restore a pane / unshare)     |
+| `m`           | move a pane in -- opens tmux's `choose-tree` browser; the pane you pick is joined into your window, leaving a placeholder at its origin |
+| `s`           | share a window into this session (pick a window, it is linked in) |
+| `j`/`k`       | move the cursor over the composed items                    |
+| `enter`       | go to the selected item's live view (its window, and the pane for a moved pane) |
+| `x`           | send the selected item home (restore a pane / unshare)     |
 | `r`           | refresh                                                    |
-| `q`/`esc`     | close the dashboard (the session and its view stay)        |
+| `q`/`esc`     | close the popup (the session and its view stay)            |
 | `X`           | end the whole session: return every borrowed pane home, unshare everything, then kill the session (confirm with `X`/`y`) |
 
-Closing the dashboard (`q`) leaves everything composed as it was -- when it took
-over the pane that ran `tview`, that pane returns to your shell. `X` is the
-deliberate teardown: it never destroys panes owned by other sessions -- they are
-returned home first -- and shared windows are unlinked, not killed.
+`m`/`s` close the popup and open `choose-tree` over your window (it can't render
+underneath the popup); pick a source and it is composed in. Pick the wrong kind
+-- a window or session while moving a pane, or a pane while sharing -- and
+tmux-view refuses it and reopens the picker so you can choose again. The dashboard
+itself needs nothing running in the background -- it rediscovers what's composed
+from tmux each time it opens.
+
+Reclaiming a moved pane is also self-service: go to its placeholder (in the
+origin window) and press `Enter`, and the real pane returns home.
+
+Closing the dashboard (`q`) just dismisses the popup and leaves everything
+composed as it was. `X` is the deliberate teardown: it never destroys panes owned
+by other sessions -- they are returned home first -- and shared windows are
+unlinked, not killed.
 
 Once a pane is in your window it is a real tmux pane: switch to it with the normal
 tmux keys (`prefix` + arrows) to interact.
@@ -95,16 +85,13 @@ it, then reload. The plugin binds `prefix` + `V` to open a view (override with
 ## Library
 
 ```go
-import (
-    "github.com/justinnuwin/tmux-view/tmux"
-    "github.com/justinnuwin/tmux-view/view"
-)
+import "github.com/justinnuwin/tmux-view/core"
 
-c := tmux.New()
-comp := view.NewComposer(c)
+c := core.New()
+comp := core.NewComposer(c)
 
 sessions, _ := comp.Scan()                    // full server tree
-item, _ := comp.MovePane("%7", view.Target{Pane: "%1"}, view.Split{Dir: view.LeftRight}, false)
+item, _ := comp.MovePane("%7", core.Target{Pane: "%1"}, core.Split{Dir: core.LeftRight}, false)
 // ... later ...
 comp.Restore(item)                            // send it home
 ```
