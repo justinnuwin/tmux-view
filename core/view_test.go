@@ -100,7 +100,7 @@ func TestMoveAndRestore(t *testing.T) {
 	}
 	originWin = strings.TrimSpace(originWin)
 
-	item, err := comp.MovePane(srcPane, Target{Pane: viewPane}, Split{Dir: LeftRight}, false)
+	item, err := comp.MovePane(srcPane, viewPane, Split{Dir: LeftRight}, false)
 	if err != nil {
 		t.Fatalf("MovePane: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRestoreDoesNotStealFocus(t *testing.T) {
 		t.Fatalf("precondition: src current window != new window")
 	}
 
-	item, err := comp.MovePane(srcPane, Target{Pane: viewPane}, Split{Dir: LeftRight}, false)
+	item, err := comp.MovePane(srcPane, viewPane, Split{Dir: LeftRight}, false)
 	if err != nil {
 		t.Fatalf("MovePane: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestPlaceholderReturnsPaneOnEnter(t *testing.T) {
 	originWin, _ := c.Run("display-message", "-p", "-t", srcPane, "-F", "#{window_id}")
 	originWin = strings.TrimSpace(originWin)
 
-	item, err := comp.MovePane(srcPane, Target{Pane: viewPane}, Split{Dir: LeftRight}, false)
+	item, err := comp.MovePane(srcPane, viewPane, Split{Dir: LeftRight}, false)
 	if err != nil {
 		t.Fatalf("MovePane: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestRestoreKillsPlaceholderWhenMovedPaneDied(t *testing.T) {
 	srcPane := newSession(t, c, "src")
 	viewPane := newSession(t, c, "view")
 
-	item, err := comp.MovePane(srcPane, Target{Pane: viewPane}, Split{Dir: LeftRight}, false)
+	item, err := comp.MovePane(srcPane, viewPane, Split{Dir: LeftRight}, false)
 	if err != nil {
 		t.Fatalf("MovePane: %v", err)
 	}
@@ -297,10 +297,10 @@ func TestMovePaneRejectsBadPaneID(t *testing.T) {
 	c := scratch(t)
 	comp := NewComposer(c)
 	good := newSession(t, c, "v")
-	if _, err := comp.MovePane("not-a-pane", Target{Pane: good}, Split{}, false); err == nil {
+	if _, err := comp.MovePane("not-a-pane", good, Split{}, false); err == nil {
 		t.Fatal("expected error for malformed srcPane")
 	}
-	if _, err := comp.MovePane(good, Target{Pane: "@0"}, Split{}, false); err == nil {
+	if _, err := comp.MovePane(good, "@0", Split{}, false); err == nil {
 		t.Fatal("expected error for malformed dst pane")
 	}
 }

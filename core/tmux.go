@@ -59,7 +59,7 @@ func (c *Client) args(extra ...string) []string {
 	return append(a, extra...)
 }
 
-// Run executes a tmux command and returns its combined stdout/stderr, trimmed.
+// Run executes a tmux command and returns its combined stdout/stderr.
 func (c *Client) Run(args ...string) (string, error) {
 	cmd := exec.Command("tmux", c.args(args...)...)
 	out, err := cmd.CombinedOutput()
@@ -70,8 +70,7 @@ func (c *Client) Run(args ...string) (string, error) {
 	return text, nil
 }
 
-// scanFields is the ordered set of format placeholders requested from
-// list-panes; keep parseScanLine in lockstep with this list.
+// scanFields is the ordered set of format placeholders requested from list-panes
 var scanFields = []string{
 	"#{session_name}",
 	"#{?session_attached,1,0}",

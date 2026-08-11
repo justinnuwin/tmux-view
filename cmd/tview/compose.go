@@ -191,7 +191,7 @@ func composeInto(c *core.Client, kind, src, target string) error {
 		if pane == target {
 			return nil // selecting the target pane itself is a no-op, not an error
 		}
-		item, err := comp.MovePane(pane, core.Target{Pane: target}, core.Split{Dir: core.LeftRight}, false)
+		item, err := comp.MovePane(pane, target, core.Split{Dir: core.LeftRight}, false)
 		if err != nil {
 			return err
 		}

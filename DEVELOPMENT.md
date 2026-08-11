@@ -224,8 +224,13 @@ The interactive popup/choose-tree flow is covered by the live suite (see "Live
 ## Build
 
 ```sh
-go build -o tview ./cmd/tview
+CGO_ENABLED=0 go build -o tview ./cmd/tview
 ```
+
+`CGO_ENABLED=0` gives a fully static binary with no libc dependency, so it runs on
+any Linux regardless of glibc version. With cgo on (the default), `os/user` --
+pulled in transitively by the terminal libs -- dynamically links glibc; nothing
+here actually needs cgo (the tool only shells out to `tmux`).
 
 System Go is at `/usr/bin/go` (add `/usr/bin` to PATH if `go` isn't found).
 Requires Go >= 1.22 and tmux >= 3.2.

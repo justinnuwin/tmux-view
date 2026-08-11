@@ -34,11 +34,6 @@ type Split struct {
 	SizePercent int  // -l N%: size of the incoming pane; 0 uses tmux default (50%)
 }
 
-// Target is the destination pane that an incoming pane splits.
-type Target struct {
-	Pane string // pane id, e.g. "%1"; the pane running the viewer/list
-}
-
 // MovedItem is one thing composed into a view that Composer.Restore can send back
 // to its origin. It is a sealed variant type: the only cases are the concrete
 // structs below. External code can build those and pass them back, but cannot add
@@ -147,15 +142,15 @@ done
 while :; do sleep 86400; done
 `
 
-// MovePane moves srcPane into the target window (splitting dst.Pane) and leaves a
+// MovePane moves srcPane into dstPane's window (splitting dstPane) and leaves a
 // placeholder in srcPane's origin window. If focus is false the destination's
 // active pane is left unchanged (join-pane -d).
-func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool) (*MovedPane, error) {
+func (c *Composer) MovePane(srcPane, dstPane string, split Split, focus bool) (*MovedPane, error) {
 	if err := validPaneID(srcPane); err != nil {
 		return nil, fmt.Errorf("MovePane srcPane: %w", err)
 	}
-	if err := validPaneID(dst.Pane); err != nil {
-		return nil, fmt.Errorf("MovePane dst.Pane: %w", err)
+	if err := validPaneID(dstPane); err != nil {
+		return nil, fmt.Errorf("MovePane dstPane: %w", err)
 	}
 	originSess, originWin, err := c.paneOrigin(srcPane)
 	if err != nil {
@@ -177,7 +172,7 @@ func (c *Composer) MovePane(srcPane string, dst Target, split Split, focus bool)
 	if dir == "" {
 		dir = LeftRight
 	}
-	args := []string{"join-pane", "-s", srcPane, "-t", dst.Pane, string(dir)}
+	args := []string{"join-pane", "-s", srcPane, "-t", dstPane, string(dir)}
 	if split.Before {
 		args = append(args, "-b")
 	}

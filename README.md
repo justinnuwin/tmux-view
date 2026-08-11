@@ -24,10 +24,12 @@ one into your window:
 ## Build
 
 ```sh
-go build -o tview ./cmd/tview
+CGO_ENABLED=0 go build -o tview ./cmd/tview
 ```
 
-Requires Go >= 1.22 and tmux >= 3.2.
+Requires Go >= 1.22 and tmux >= 3.2. `CGO_ENABLED=0` produces a fully static
+binary (no libc dependency), so it runs on any Linux regardless of glibc version;
+nothing here needs cgo (it only shells out to `tmux`).
 
 ## Use
 
@@ -78,9 +80,9 @@ With [TPM](https://github.com/tmux/tpm), add to `~/.tmux.conf`:
 set -g @plugin 'justinnuwin/tmux-view'
 ```
 
-Build the binary once (`go build -o tview ./cmd/tview`) so the plugin can find
-it, then reload. The plugin binds `prefix` + `V` to open a view (override with
-`set -g @tmux_view_key 'X'`).
+Build the binary once (`CGO_ENABLED=0 go build -o tview ./cmd/tview`) so the
+plugin can find it, then reload. The plugin binds `prefix` + `V` to open a view
+(override with `set -g @tmux_view_key 'X'`).
 
 ## Library
 
@@ -91,7 +93,7 @@ c := core.New()
 comp := core.NewComposer(c)
 
 sessions, _ := comp.Scan()                    // full server tree
-item, _ := comp.MovePane("%7", core.Target{Pane: "%1"}, core.Split{Dir: core.LeftRight}, false)
+item, _ := comp.MovePane("%7", "%1", core.Split{Dir: core.LeftRight}, false)
 // ... later ...
 comp.Restore(item)                            // send it home
 ```
